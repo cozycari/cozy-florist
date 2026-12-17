@@ -513,6 +513,12 @@ let guildFilterCond = "전체";
 let guildSortBy = "name"; // name | grade | cond | member
 let memberSubSort = "name"; // 길드원 검색 결과 내 세부 정렬: name | grade | cond
 let guildSortReverse = false;
+let hiddenNicks = new Set();   // 길드 현황에서 숨길 닉네임(safeKey 기준)
+
+function visibleNicks(safeId) {
+  const o = selections[safeId];
+  return o ? Object.keys(o).filter(n => !hiddenNicks.has(n)) : [];
+}
 let unsub = null;
 let composing = false;
 let customFlowers = [];   // [{ fbKey, id, grade, cond, name }, ...]
@@ -572,6 +578,7 @@ function subscribeDB() {
     selections = data.selections || {};
     blocked = data.blocked || [];
     members = data.members || {};
+hiddenNicks = new Set(Object.keys(data.hiddenNicks || {}));
     readOnly = data.readOnly === true;
     legacyEventData = data.event || null;
 
@@ -1227,12 +1234,13 @@ window.toggleReverseSort = function() {
 }
 function renderGuild() {
   const flowers = allFlowers();
-  const totalOwned = flowers.filter(f => {
-    const safeId = String(f.id).replace(/[.#$\/\[\]]/g,"_");
-    return selections[safeId] && Object.keys(selections[safeId]).length > 0;
-  }).length;
+const totalOwned = flowers.filter(f => {
+  const safeId = String(f.id).replace(/[.#$\/\[\]]/g,"_");
+  return visibleNicks(safeId).length > 0;
+}).length;
+
   const totalUnowned = flowers.length - totalOwned;
-  const memberCount = Object.keys(members).length;
+const memberCount = Object.keys(members).filter(n => !hiddenNicks.has(safeKey(n))).length;
 
   // ── 껍데기 1회 생성 ──
   if (!document.getElementById("guild-shell")) {
@@ -1322,7 +1330,7 @@ function updateGuildList() {
   // 필터
   if (guildView==="unowned") list = list.filter(f => {
     const safeId = String(f.id).replace(/[.#$\/\[\]]/g,"_");
-    const n = selections[safeId]; return !n || Object.keys(n).length===0;
+   return visibleNicks(safeId).length === 0;
   });
   if (guildFilterGrade!=="전체") list = list.filter(f => f.grade===guildFilterGrade);
   if (guildFilterCond!=="전체") list = list.filter(f => f.cond===guildFilterCond);
@@ -1330,7 +1338,7 @@ function updateGuildList() {
     if (guildSortBy==="member") {
       list = list.filter(f => {
         const safeId = String(f.id).replace(/[.#$\/\[\]]/g,"_");
-        const nicks = selections[safeId] ? Object.keys(selections[safeId]) : [];
+        const nicks = visibleNicks(safeId)
         return nicks.some(n => matchSearch(n, guildSearch));
       });
     } else {
@@ -1351,8 +1359,8 @@ function updateGuildList() {
     if (guildSortBy==="count") {
       const safeA = String(a.id).replace(/[.#$\/\[\]]/g,"_");
       const safeB = String(b.id).replace(/[.#$\/\[\]]/g,"_");
-      const ca = selections[safeA] ? Object.keys(selections[safeA]).length : 0;
-      const cb = selections[safeB] ? Object.keys(selections[safeB]).length : 0;
+      const ca = visibleNicks(safeA).length
+      const cb = visibleNicks(safeB).length
       result = cb - ca || sortKey(a.name).localeCompare(sortKey(b.name),"ko");
     } else if (guildSortBy==="register") {
       // 등록순: 기본꽃(addedAt없음)은 id 오름차순, 커스텀꽃은 addedAt 오름차순
@@ -1767,6 +1775,24 @@ function renderAdmin() {
              }).join("")}`
       }
     </div>
+<div class="admin-section">
+  <div class="section-title">🙈 길드 현황 숨김 닉네임</div>
+  <div style="font-size:12px;color:var(--text2);margin-bottom:.75rem;line-height:1.6">
+    숨긴 닉네임은 길드 현황 탭의 보유자 표시·검색·통계에서 빠져요. (한 줄에 한 명 또는 쉼표로 구분)
+  </div>
+  <textarea class="admin-input" id="hide-input" style="width:100%;height:80px" placeholder="닉네임1&#10;닉네임2"></textarea>
+  <div style="display:flex;gap:8px;margin:8px 0 12px">
+    <button class="admin-btn" onclick="hideNicks()">숨김 추가</button>
+    ${hiddenNicks.size ? `<button class="admin-btn danger" onclick="unhideAll()">전체 해제</button>` : ""}
+  </div>
+  ${hiddenNicks.size === 0
+    ? `<div style="font-size:13px;color:var(--text3)">숨긴 닉네임이 없습니다.</div>`
+    : [...hiddenNicks].map(n => `<div class="member-row">
+        <span class="member-name">${n}</span>
+        <button class="rename-btn" onclick="unhideNick('${n}')">해제</button>
+      </div>`).join("")}
+</div>
+
     <div class="admin-section">
       <div class="section-title">길드원 차단 관리</div>
       <div style="font-size:13px;color:var(--text2);margin-bottom:.75rem;line-height:1.6">차단된 닉네임은 프로그램 접속이 불가합니다.</div>
@@ -1911,6 +1937,27 @@ window.migrateGuildMasterNick = async function() {
   showToast(`✅ ${count}개 꽃의 닉네임을 별별로 변경했어요`);
 }
 
+window.hideNicks = async function() {
+  if (nickname !== "길드장") return;
+  const names = document.getElementById("hide-input").value
+    .split(/[\n,]/).map(s => s.trim()).filter(Boolean);
+  if (!names.length) { showToast("닉네임을 입력해주세요"); return; }
+  const updates = {};
+  names.forEach(n => { updates[`hiddenNicks/${safeKey(n)}`] = true; });
+  await update(ref(db), updates);
+  showToast(`${names.length}명을 숨김 처리했어요`);
+}
+window.unhideNick = async function(safeN) {
+  if (nickname !== "길드장") return;
+  await remove(ref(db, `hiddenNicks/${safeN}`));
+  showToast("숨김 해제됐어요");
+}
+window.unhideAll = async function() {
+  if (nickname !== "길드장") return;
+  if (!confirm("숨김을 모두 해제할까요?")) return;
+  await remove(ref(db, "hiddenNicks"));
+  showToast("전체 해제됐어요");
+}
 window.doBlock = function() {
   const nick = document.getElementById("block-input").value.trim();
   if (!nick) return;
